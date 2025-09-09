@@ -445,6 +445,14 @@ const MotionElementAnalysis = () => {
         }
     };
 
+    // NEW: activate segment directly from timeline block
+    const activateSegmentOnTimeline = (seg) => {
+        setActiveSegmentId(seg.id);
+        setSegmentStart(seg.start);
+        setSegmentEnd(seg.end);
+        if (videoRef.current) videoRef.current.currentTime = seg.start;
+    };
+
     return (
         <div style={{ display: "flex", gap: 32, maxWidth: 1200, margin: "0 auto" }}>
             {/* LEFT: VIDEO */}
@@ -584,7 +592,45 @@ const MotionElementAnalysis = () => {
                                         userSelect: "none"
                                     }}
                                 >
-                                    {/* Highlight */}
+                                    {/* EXISTING SAVED SEGMENTS AS CLICKABLE BLOCKS (NEW) */}
+                                    {segments.map(seg => {
+                                        const left = timeToPct(seg.start);
+                                        const width = timeToPct(seg.end) - left;
+                                        const active = seg.id === activeSegmentId;
+                                        return (
+                                            <div
+                                                key={"segblock-" + seg.id}
+                                                onClick={(e) => { e.stopPropagation(); activateSegmentOnTimeline(seg); }}
+                                                title={`${seg.name} (${seg.start.toFixed(2)}s - ${seg.end.toFixed(2)}s)`}
+                                                style={{
+                                                    position: "absolute",
+                                                    top: 20,
+                                                    left: `${left}%`,
+                                                    width: `${width}%`,
+                                                    height: 14,
+                                                    background: active ? "#4a90e2" : "#d9ecff",
+                                                    border: active ? "1px solid #2d6fb3" : "1px solid #a7c8e8",
+                                                    borderRadius: 4,
+                                                    cursor: "pointer",
+                                                    display: "flex",
+                                                    alignItems: "center",
+                                                    justifyContent: "center",
+                                                    fontSize: 9,
+                                                    lineHeight: 1,
+                                                    color: active ? "#fff" : "#084c86",
+                                                    overflow: "hidden",
+                                                    whiteSpace: "nowrap",
+                                                    textOverflow: "ellipsis",
+                                                    padding: "0 2px",
+                                                    boxShadow: active ? "0 0 2px rgba(0,0,0,0.35)" : "none"
+                                                }}
+                                            >
+                                                {seg.name}
+                                            </div>
+                                        );
+                                    })}
+
+                                    {/* Selection highlight (kept) */}
                                     <div
                                         style={{
                                             position: "absolute",
@@ -592,10 +638,11 @@ const MotionElementAnalysis = () => {
                                             left: `${timeToPct(segmentStart)}%`,
                                             width: `${timeToPct(segmentEnd) - timeToPct(segmentStart)}%`,
                                             height: 14,
-                                            background: "#cfe8ff",
+                                            background: "rgba(207,232,255,0.55)",
                                             border: "1px solid #6caee6",
                                             borderRadius: 4,
-                                            pointerEvents: "none"
+                                            pointerEvents: "none",
+                                            mixBlendMode: "multiply"
                                         }}
                                     />
 
@@ -666,7 +713,7 @@ const MotionElementAnalysis = () => {
                                 </div>
                             </div>
                         </div>
-                        {/* END new segment timeline */}
+                        {/* END timeline with segment blocks */}
 
                         {/* NEW: Multi Segment Manager */}
                         {videoUrl && (
