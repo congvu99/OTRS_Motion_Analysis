@@ -4,7 +4,6 @@ import VideoPlayer from "./VideoPlayer";
 import TimelineSelector from "./TimelineSelector";
 import SegmentManager from "./SegmentManager";
 import MotionElementTable from "./MotionElementTable";
-import DebugPanel from "./DebugPanel";
 
 const MotionElementAnalysis = () => {
     // VIDEO & STATE
@@ -594,13 +593,6 @@ const MotionElementAnalysis = () => {
                     End: {currentElement.end !== null ? currentElement.end.toFixed(2) : "--"}s,{" "}
                     Duration: {currentElement.duration !== null ? currentElement.duration : "--"}s
                 </div>
-
-                <DebugPanel
-                    fileType={fileType}
-                    debugInfo={debugInfo}
-                    readyMap={readyMap}
-                    netMap={netMap}
-                />
             </div>
 
             <div style={{ flex: 1 }}>
