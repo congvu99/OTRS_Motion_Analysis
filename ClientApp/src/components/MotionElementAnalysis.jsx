@@ -1,5 +1,10 @@
 import React, { useRef, useState, useEffect } from "react";
 import axios from "axios";
+import VideoPlayer from "./VideoPlayer";
+import TimelineSelector from "./TimelineSelector";
+import SegmentManager from "./SegmentManager";
+import MotionElementTable from "./MotionElementTable";
+import DebugPanel from "./DebugPanel";
 
 const MotionElementAnalysis = () => {
     // VIDEO & STATE
@@ -56,7 +61,18 @@ const MotionElementAnalysis = () => {
             duration: isFinite(v.duration) ? v.duration.toFixed(2) : null
         });
         setCurrentTime(v.currentTime);
-        // segment boundary handling
+
+        // PREVIEW MODE: restrict playback strictly to previewRange (selection or single saved segment)
+        if (previewRange) {
+            if (v.currentTime >= previewRange.end - 0.01) {
+                v.pause();
+                v.currentTime = previewRange.start;
+                setPreviewRange(null); // end preview
+            }
+            return; // skip normal segment queue/loop logic during preview
+        }
+
+        // Normal saved segment playback (loop / queue) only when not previewing
         if (activeSegmentRef.current) {
             const seg = segments.find(s => s.id === activeSegmentRef.current);
             if (seg && v.currentTime >= seg.end - 0.01) {
@@ -64,7 +80,6 @@ const MotionElementAnalysis = () => {
                     v.currentTime = seg.start;
                     v.play();
                 } else if (queueRef.current && queueRef.current.length > 0) {
-                    // advance queue
                     const nextId = queueRef.current.shift();
                     if (nextId) playSegmentInternal(nextId, false, true);
                 } else {
@@ -91,6 +106,7 @@ const MotionElementAnalysis = () => {
         setDebugInfo({ readyState: 0, networkState: 0, error: null, duration: null });
         setSegmentStart(0);
         setSegmentEnd(0);
+        setPreviewRange(null); // clear preview on new file
     };
 
     // CLEANUP URL
@@ -305,11 +321,21 @@ const MotionElementAnalysis = () => {
         const t = pctToTime(pct);
         if (draggingRef.current === 'start') {
             const maxStart = segmentEnd - MIN_SEG_GAP;
-            setSegmentStart(Math.min(maxStart, Math.max(0, t)));
+            const newStart = Math.min(maxStart, Math.max(0, t));
+            setSegmentStart(newStart);
+            if (videoRef.current) {
+                videoRef.current.currentTime = newStart;         // sync video to start handle
+                setCurrentTime(newStart);
+            }
         } else {
             const dur = debugInfo.duration ? Number(debugInfo.duration) : 0;
             const minEnd = segmentStart + MIN_SEG_GAP;
-            setSegmentEnd(Math.min(dur, Math.max(minEnd, t)));
+            const newEnd = Math.min(dur, Math.max(minEnd, t));
+            setSegmentEnd(newEnd);
+            if (videoRef.current) {
+                videoRef.current.currentTime = newEnd;           // sync video to end handle
+                setCurrentTime(newEnd);
+            }
         }
     };
     const onTimelineMouseUp = () => {
@@ -327,6 +353,8 @@ const MotionElementAnalysis = () => {
     const [segments, setSegments] = useState([]);
     const [activeSegmentId, setActiveSegmentId] = useState(null);
     const [loopSegmentId, setLoopSegmentId] = useState(null);
+    // NEW: previewing current unsaved selection
+    const [previewRange, setPreviewRange] = useState(null); // {start,end,type:'selection'|'segment'} or null
     const queueRef = useRef(null);
     const activeSegmentRef = useRef(null);
     useEffect(() => { activeSegmentRef.current = activeSegmentId; }, [activeSegmentId]);
@@ -386,6 +414,8 @@ const MotionElementAnalysis = () => {
     };
 
     const playSegmentInternal = (id, loop = false, fromQueue = false) => {
+        // cancel any preview
+        if (previewRange) setPreviewRange(null);
         const seg = segments.find(s => s.id === id);
         if (!seg || !videoRef.current) return;
         setActiveSegmentId(id);
@@ -397,6 +427,7 @@ const MotionElementAnalysis = () => {
 
     const playSegment = (id) => playSegmentInternal(id, false);
     const loopSegment = (id) => {
+        if (previewRange) setPreviewRange(null);
         if (loopSegmentId === id) {
             setLoopSegmentId(null);
         } else {
@@ -410,6 +441,7 @@ const MotionElementAnalysis = () => {
         setLoopSegmentId(null);
         queueRef.current = null;
         videoRef.current && videoRef.current.pause();
+        setPreviewRange(null); // also stop any preview
     };
 
     const playAllSegments = () => {
@@ -453,473 +485,132 @@ const MotionElementAnalysis = () => {
         if (videoRef.current) videoRef.current.currentTime = seg.start;
     };
 
+    const previewSelection = () => {
+        if (segmentEnd - segmentStart <= MIN_SEG_GAP) {
+            alert("Selection too short to preview.");
+            return;
+        }
+        if (!videoRef.current) return;
+        // cancel segment playback / loops / queue
+        setActiveSegmentId(null);
+        setLoopSegmentId(null);
+        queueRef.current = null;
+        setPreviewRange({ start: segmentStart, end: segmentEnd, type: 'selection' });
+        videoRef.current.currentTime = segmentStart;
+        videoRef.current.play();
+    };
+
+    const previewSavedSegment = (seg) => {
+        if (!videoRef.current) return;
+        setLoopSegmentId(null);
+        queueRef.current = null;
+        setActiveSegmentId(seg.id); // show it active
+        setPreviewRange({ start: seg.start, end: seg.end, type: 'segment', id: seg.id });
+        videoRef.current.currentTime = seg.start;
+        videoRef.current.play();
+    };
+
     return (
         <div style={{ display: "flex", gap: 32, maxWidth: 1200, margin: "0 auto" }}>
-            {/* LEFT: VIDEO */}
             <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center" }}>
                 <h2 style={{ marginBottom: 12 }}>Video</h2>
-                <input
-                    type="file"
-                    accept="video/mp4,video/*"
-                    onChange={handleVideoChange}
-                    style={{ marginBottom: 12 }}
+                <VideoPlayer
+                    videoRef={videoRef}
+                    videoUrl={videoUrl}
+                    handleVideoChange={handleVideoChange}
+                    isPlaying={isPlaying}
+                    togglePlay={togglePlay}
+                    videoSpeed={videoSpeed}
+                    setVideoSpeed={setVideoSpeed}
+                    markStart={markStart}
+                    markEnd={markEnd}
+                    zoomLevel={zoomLevel}
+                    zoomIn={zoomIn}
+                    zoomOut={zoomOut}
+                    resetZoom={resetZoom}
+                    pan={pan}
+                    setPan={setPan}
+                    zoomRef={zoomRef}
+                    panRef={panRef}
+                    isDraggingRef={isDraggingRef}
+                    dragStartRef={dragStartRef}
+                    currentTime={currentTime}
+                    debugInfo={debugInfo}
+                    setCurrentTime={setCurrentTime}
                 />
-                {videoUrl && (
-                    <>
-                        <div
-                            ref={videoAreaRef}
-                            style={{
-                                width: "100%",
-                                maxWidth: 640,
-                                height: 360,
-                                overflow: "hidden",
-                                border: "1px solid #ccc",
-                                borderRadius: 8,
-                                position: "relative",
-                                cursor: zoomLevel > 1 ? "grab" : "default",
-                                background: "#000",
-                                touchAction: "none",
-                                userSelect: "none"
-                            }}
-                        >
-                            <div
-                                style={{
-                                    width: 640,
-                                    height: 360,
-                                    transform: (zoomLevel !== 1 || pan.x !== 0 || pan.y !== 0)
-                                        ? `translate(${pan.x}px, ${pan.y}px) scale(${zoomLevel})`
-                                        : "none",
-                                    transformOrigin: "0 0",
-                                    transition: isDraggingRef.current ? "none" : "transform 0.12s ease-out"
-                                }}
-                            >
-                                <video
-                                    ref={videoRef}
-                                    src={videoUrl}
-                                    controls
-                                    playsInline
-                                    preload="metadata"
-                                    style={{ width: 640, height: 360, display: "block", background: "#000" }}
-                                />
-                            </div>
-                            {/* Optional center crosshair when zoomed */}
-                            {zoomLevel > 1 && (
-                                <div style={{
-                                    position: "absolute",
-                                    left: "50%",
-                                    top: "50%",
-                                    width: 14,
-                                    height: 14,
-                                    marginLeft: -7,
-                                    marginTop: -7,
-                                    pointerEvents: "none",
-                                    border: "1px solid rgba(255,255,255,0.5)",
-                                    borderRadius: "50%"
-                                }} />
-                            )}
-                        </div>
 
-                        {/* NEW: Seek bar + time display */}
-                        <div style={{
-                            marginTop: 8,
-                            display: "flex",
-                            alignItems: "center",
-                            gap: 8,
-                            width: "100%",
-                            maxWidth: 640
-                        }}>
-                            <span style={{ fontSize: 12, width: 55, textAlign: "right" }}>
-                                {currentTime.toFixed(2)}s
-                            </span>
-                            <input
-                                type="range"
-                                min={0}
-                                max={debugInfo.duration ? Number(debugInfo.duration) : 0}
-                                step="0.01"
-                                value={currentTime}
-                                onChange={handleSeek}
-                                style={{ flex: 1 }}
-                            />
-                            <span style={{ fontSize: 12, width: 55 }}>
-                                {debugInfo.duration || "--"}s
-                            </span>
-                        </div>
+                {/* Seek bar retained inside VideoPlayer earlier – if you prefer external keep the old range here */}
 
-                        {/* REPLACED old SEGMENT SELECTOR with new draggable timeline */}
-                        <div style={{
-                            marginTop: 10,
-                            width: "100%",
-                            maxWidth: 640,
-                            display: "flex",
-                            flexDirection: "column",
-                            gap: 6,
-                            fontSize: 11
-                        }}>
-                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
-                                <strong>Segment</strong>
-                                <div>
-                                    <span style={{ marginRight: 8 }}>
-                                        {segmentStart.toFixed(2)}s - {segmentEnd.toFixed(2)}s ({(segmentEnd - segmentStart).toFixed(2)}s)
-                                    </span>
-                                    <button type="button" onClick={useSelectionForCurrent} style={{ fontSize: 11 }}>Use Selection</button>
-                                </div>
-                            </div>
+                <TimelineSelector
+                    debugInfo={debugInfo}
+                    currentTime={currentTime}
+                    segmentStart={segmentStart}
+                    segmentEnd={segmentEnd}
+                    setSegmentStart={setSegmentStart}
+                    setSegmentEnd={setSegmentEnd}
+                    segmentZoom={segmentZoom}
+                    incSegmentZoom={incSegmentZoom}
+                    decSegmentZoom={decSegmentZoom}
+                    resetSegmentZoom={resetSegmentZoom}
+                    segments={segments}
+                    activeSegmentId={activeSegmentId}
+                    activateSegmentOnTimeline={activateSegmentOnTimeline}
+                    previewRange={previewRange}
+                    previewSelection={previewSelection}
+                    MIN_SEG_GAP={MIN_SEG_GAP}
+                    useSelectionForCurrent={useSelectionForCurrent}
+                />
 
-                            {/* Timeline zoom controls */}
-                            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                                <span style={{ fontSize: 11 }}>Timeline Zoom:</span>
-                                <button type="button" onClick={decSegmentZoom} disabled={segmentZoom === 1} style={{ fontSize: 11 }}>-</button>
-                                <button type="button" onClick={incSegmentZoom} disabled={segmentZoom >= 8} style={{ fontSize: 11 }}>+</button>
-                                <button type="button" onClick={resetSegmentZoom} disabled={segmentZoom === 1} style={{ fontSize: 11 }}>Reset</button>
-                                <span style={{ fontSize: 11 }}>{segmentZoom.toFixed(2)}x</span>
-                            </div>
+                <SegmentManager
+                    segmentName={segmentName}
+                    setSegmentName={setSegmentName}
+                    addSegment={addSegment}
+                    playAllSegments={playAllSegments}
+                    stopSegment={stopSegment}
+                    segments={segments}
+                    activeSegmentId={activeSegmentId}
+                    loopSegmentId={loopSegmentId}
+                    handleSegmentRowClick={handleSegmentRowClick}
+                    playSegment={playSegment}
+                    loopSegment={loopSegment}
+                    previewRange={previewRange}
+                    previewSavedSegment={previewSavedSegment}
+                    convertSegmentToElement={convertSegmentToElement}
+                    removeSegment={removeSegment}
+                />
 
-                            {/* Scroll wrapper */}
-                            <div style={{
-                                overflowX: "auto",
-                                paddingBottom: 4
-                            }}>
-                                <div
-                                    ref={timelineRef}
-                                    style={{
-                                        position: "relative",
-                                        height: 54,
-                                        width: baseTimelineWidth * segmentZoom,
-                                        background: "#eee",
-                                        borderRadius: 6,
-                                        border: "1px solid #ccc",
-                                        boxSizing: "border-box",
-                                        userSelect: "none"
-                                    }}
-                                >
-                                    {/* EXISTING SAVED SEGMENTS AS CLICKABLE BLOCKS (NEW) */}
-                                    {segments.map(seg => {
-                                        const left = timeToPct(seg.start);
-                                        const width = timeToPct(seg.end) - left;
-                                        const active = seg.id === activeSegmentId;
-                                        return (
-                                            <div
-                                                key={"segblock-" + seg.id}
-                                                onClick={(e) => { e.stopPropagation(); activateSegmentOnTimeline(seg); }}
-                                                title={`${seg.name} (${seg.start.toFixed(2)}s - ${seg.end.toFixed(2)}s)`}
-                                                style={{
-                                                    position: "absolute",
-                                                    top: 20,
-                                                    left: `${left}%`,
-                                                    width: `${width}%`,
-                                                    height: 14,
-                                                    background: active ? "#4a90e2" : "#d9ecff",
-                                                    border: active ? "1px solid #2d6fb3" : "1px solid #a7c8e8",
-                                                    borderRadius: 4,
-                                                    cursor: "pointer",
-                                                    display: "flex",
-                                                    alignItems: "center",
-                                                    justifyContent: "center",
-                                                    fontSize: 9,
-                                                    lineHeight: 1,
-                                                    color: active ? "#fff" : "#084c86",
-                                                    overflow: "hidden",
-                                                    whiteSpace: "nowrap",
-                                                    textOverflow: "ellipsis",
-                                                    padding: "0 2px",
-                                                    boxShadow: active ? "0 0 2px rgba(0,0,0,0.35)" : "none"
-                                                }}
-                                            >
-                                                {seg.name}
-                                            </div>
-                                        );
-                                    })}
+                <div style={{ marginTop: 10 }}>
+                    <input
+                        type="text"
+                        placeholder="Motion Element Name"
+                        value={currentElement.name}
+                        onChange={handleNameChange}
+                        style={{ marginRight: 8 }}
+                    />
+                    <button onClick={addElement}>Add Element</button>
+                </div>
+                <div style={{ marginTop: 8, fontSize: 14 }}>
+                    Start: {currentElement.start !== null ? currentElement.start.toFixed(2) : "--"}s,{" "}
+                    End: {currentElement.end !== null ? currentElement.end.toFixed(2) : "--"}s,{" "}
+                    Duration: {currentElement.duration !== null ? currentElement.duration : "--"}s
+                </div>
 
-                                    {/* Selection highlight (kept) */}
-                                    <div
-                                        style={{
-                                            position: "absolute",
-                                            top: 20,
-                                            left: `${timeToPct(segmentStart)}%`,
-                                            width: `${timeToPct(segmentEnd) - timeToPct(segmentStart)}%`,
-                                            height: 14,
-                                            background: "rgba(207,232,255,0.55)",
-                                            border: "1px solid #6caee6",
-                                            borderRadius: 4,
-                                            pointerEvents: "none",
-                                            mixBlendMode: "multiply"
-                                        }}
-                                    />
-
-                                    {/* Start handle */}
-                                    <div
-                                        onMouseDown={(e) => onTimelineMouseDown(e, 'start')}
-                                        style={{
-                                            position: "absolute",
-                                            top: 14,
-                                            left: `calc(${timeToPct(segmentStart)}% - 6px)`,
-                                            width: 12,
-                                            height: 28,
-                                            background: "#3d8fd9",
-                                            border: "1px solid #1f6fae",
-                                            borderRadius: 2,
-                                            cursor: "ew-resize",
-                                            boxShadow: "0 0 2px rgba(0,0,0,0.4)"
-                                        }}
-                                        title="Drag start"
-                                    />
-                                    {/* End handle */}
-                                    <div
-                                        onMouseDown={(e) => onTimelineMouseDown(e, 'end')}
-                                        style={{
-                                            position: "absolute",
-                                            top: 14,
-                                            left: `calc(${timeToPct(segmentEnd)}% - 6px)`,
-                                            width: 12,
-                                            height: 28,
-                                            background: "#3d8fd9",
-                                            border: "1px solid #1f6fae",
-                                            borderRadius: 2,
-                                            cursor: "ew-resize",
-                                            boxShadow: "0 0 2px rgba(0,0,0,0.4)"
-                                        }}
-                                        title="Drag end"
-                                    />
-
-                                    {/* Ticks */}
-                                    {getSegmentTicks().map(t => {
-                                        const pct = timeToPct(t);
-                                        return (
-                                            <div key={t} style={{ position: "absolute", left: `${pct}%`, top: 0, width: 1 }}>
-                                                <div style={{
-                                                    position: "absolute",
-                                                    top: 0,
-                                                    height: 12,
-                                                    width: 1,
-                                                    background: "#777"
-                                                }}/>
-                                                <div style={{
-                                                    position: "absolute",
-                                                    top: 0,
-                                                    transform: "translateX(-50%)",
-                                                    fontSize: 9,
-                                                    color: "#333"
-                                                }}>{t}</div>
-                                                <div style={{
-                                                    position: "absolute",
-                                                    top: 20,
-                                                    height: 20,
-                                                    width: 1,
-                                                    background: "rgba(0,0,0,0.15)"
-                                                }}/>
-                                            </div>
-                                        );
-                                    })}
-                                </div>
-                            </div>
-                        </div>
-                        {/* END timeline with segment blocks */}
-
-                        {/* NEW: Multi Segment Manager */}
-                        {videoUrl && (
-                            <div style={{
-                                marginTop: 14,
-                                width: "100%",
-                                maxWidth: 640,
-                                background: "#fafafa",
-                                border: "1px solid #ddd",
-                                borderRadius: 8,
-                                padding: "10px 12px"
-                            }}>
-                                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                                    <input
-                                        type="text"
-                                        placeholder="Segment name"
-                                        value={segmentName}
-                                        onChange={e => setSegmentName(e.target.value)}
-                                        style={{ flex: 1, minWidth: 160 }}
-                                    />
-                                    <button type="button" onClick={addSegment}>Add Segment</button>
-                                    <button type="button" onClick={playAllSegments} disabled={!segments.length}>Play All</button>
-                                    <button type="button" onClick={stopSegment} disabled={!activeSegmentId}>Stop</button>
-                                </div>
-                                <div style={{ marginTop: 8, maxHeight: 180, overflowY: "auto" }}>
-                                    {segments.length === 0 && (
-                                        <div style={{ fontSize: 12, color: "#666" }}>No saved segments</div>
-                                    )}
-                                    {segments.map(seg => {
-                                        const active = seg.id === activeSegmentId;
-                                        const looping = seg.id === loopSegmentId;
-                                        return (
-                                            <div
-                                                key={seg.id}
-                                                onClick={() => handleSegmentRowClick(seg)}            // NEW
-                                                role="button"                                         // NEW
-                                                tabIndex={0}                                          // NEW
-                                                style={{
-                                                    display: "grid",
-                                                    gridTemplateColumns: "1fr auto auto auto auto auto",
-                                                    gap: 6,
-                                                    alignItems: "center",
-                                                    fontSize: 12,
-                                                    padding: "4px 6px",
-                                                    borderRadius: 4,
-                                                    background: active ? (looping ? "#e8ffe8" : "#eef5ff") : "#fff",
-                                                    border: active ? "1px solid #4a90e2" : "1px solid #ddd",
-                                                    marginBottom: 4,
-                                                    cursor: "pointer"                                   // NEW
-                                                }}
-                                            >
-                                                <div style={{ fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                                                    {seg.name}
-                                                </div>
-                                                <div>{seg.start.toFixed(2)}s</div>
-                                                <div>{seg.end.toFixed(2)}s</div>
-                                                <div>{seg.duration.toFixed(2)}s</div>
-                                                <div style={{ display: "flex", gap: 4 }}>
-                                                    <button
-                                                        type="button"
-                                                        onClick={(e) => { e.stopPropagation(); playSegment(seg.id); }}          // UPDATED
-                                                        style={{ fontSize: 11 }}
-                                                    >Play</button>
-                                                    <button
-                                                        type="button"
-                                                        onClick={(e) => { e.stopPropagation(); loopSegment(seg.id); }}          // UPDATED
-                                                        style={{ fontSize: 11, background: looping ? "#4caf50" : undefined, color: looping ? "#fff" : undefined }}
-                                                    >
-                                                        {looping ? "Looping" : "Loop"}
-                                                    </button>
-                                                    <button
-                                                        type="button"
-                                                        onClick={(e) => { e.stopPropagation(); convertSegmentToElement(seg.id); }} // UPDATED
-                                                        style={{ fontSize: 11 }}
-                                                    >
-                                                        To Element
-                                                    </button>
-                                                    <button
-                                                        type="button"
-                                                        onClick={(e) => { e.stopPropagation(); removeSegment(seg.id); }}        // UPDATED
-                                                        style={{ fontSize: 11, color: "#b00" }}
-                                                    >
-                                                        X
-                                                    </button>
-                                                </div>
-                                            </div>
-                                        );
-                                    })}
-                                </div>
-                            </div>
-                        )}
-
-                        {/* Controls */}
-                        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, marginTop: 12 }}>
-                            <button type="button" onClick={togglePlay}>
-                                {isPlaying ? "Pause" : "Play"}
-                            </button>
-                            <label htmlFor="speedSelect" style={{ fontSize: 13 }}>Speed</label>
-                            <select
-                                id="speedSelect"
-                                value={videoSpeed}
-                                onChange={e => setVideoSpeed(Number(e.target.value))}
-                                style={{ width: 90 }}
-                            >
-                                {[0.25, 0.5, 0.75, 1, 1.25, 1.5, 2].map(s => <option key={s} value={s}>{s}x</option>)}
-                            </select>
-                            <button type="button" onClick={markStart}>Mark Start</button>
-                            <button type="button" onClick={markEnd}>Mark End</button>
-                            <button type="button" onClick={zoomOut}>- Zoom</button>
-                            <button type="button" onClick={zoomIn}>+ Zoom</button>
-                            <button type="button" onClick={resetZoom}>Reset ({zoomLevel}x)</button>
-                        </div>
-
-                        {/* Current element input */}
-                        <div style={{ marginTop: 10 }}>
-                            <input
-                                type="text"
-                                placeholder="Motion Element Name"
-                                value={currentElement.name}
-                                onChange={handleNameChange}
-                                style={{ marginRight: 8 }}
-                            />
-                            <button onClick={addElement}>Add Element</button>
-                        </div>
-
-                        {/* Times */}
-                        <div style={{ marginTop: 8, fontSize: 14 }}>
-                            Start: {currentElement.start !== null ? currentElement.start.toFixed(2) : "--"}s,{" "}
-                            End: {currentElement.end !== null ? currentElement.end.toFixed(2) : "--"}s,{" "}
-                            Duration: {currentElement.duration !== null ? currentElement.duration : "--"}s
-                        </div>
-
-                        {/* Debug */}
-                        <div style={{
-                            marginTop: 12,
-                            fontSize: 11,
-                            background: "#f5f5f5",
-                            padding: "6px 8px",
-                            borderRadius: 6,
-                            width: "100%",
-                            maxWidth: 640,
-                            lineHeight: 1.4
-                        }}>
-                            <strong>Debug</strong> | MIME: {fileType || "(unknown)"}
-                            {" "} | readyState: {debugInfo.readyState} ({readyMap[debugInfo.readyState]})
-                            {" "} | network: {debugInfo.networkState} ({netMap[debugInfo.networkState]})
-                            {" "} | duration: {debugInfo.duration || "--"}
-                            {debugInfo.error && (
-                                <div style={{ color: "#b00020" }}>Error: {debugInfo.error}</div>
-                            )}
-                            {!debugInfo.error && debugInfo.readyState < 2 && (
-                                <div style={{ color: "#555" }}>Loading metadata...</div>
-                            )}
-                            {!debugInfo.error && debugInfo.readyState >= 2 && (
-                                <div style={{ color: "#0a7" }}>Playable</div>
-                            )}
-                        </div>
-                    </>
-                )}
+                <DebugPanel
+                    fileType={fileType}
+                    debugInfo={debugInfo}
+                    readyMap={readyMap}
+                    netMap={netMap}
+                />
             </div>
 
-            {/* RIGHT: TABLE */}
             <div style={{ flex: 1 }}>
                 <h2>Motion Element Table</h2>
-                <form onSubmit={handleSubmit}>
-                    <table style={{ width: "100%", borderCollapse: "collapse" }}>
-                        <thead>
-                            <tr>
-                                <th style={{ border: "1px solid #ccc" }}>No.</th>
-                                <th style={{ border: "1px solid #ccc" }}>Motion Element</th>
-                                <th style={{ border: "1px solid #ccc" }}>Start (s)</th>
-                                <th style={{ border: "1px solid #ccc" }}>End (s)</th>
-                                <th style={{ border: "1px solid #ccc" }}>Duration (s)</th>
-                                <th style={{ border: "1px solid #ccc" }}>Action</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                        {elements.map((el, idx) => (
-                            <tr key={idx}>
-                                <td style={{ border: "1px solid #ccc", textAlign: "center" }}>{el.no}</td>
-                                <td style={{ border: "1px solid #ccc" }}>{el.name}</td>
-                                <td style={{ border: "1px solid #ccc", textAlign: "center" }}>{el.start.toFixed(2)}</td>
-                                <td style={{ border: "1px solid #ccc", textAlign: "center" }}>{el.end.toFixed(2)}</td>
-                                <td style={{ border: "1px solid #ccc", textAlign: "center" }}>{el.duration}</td>
-                                <td style={{ border: "1px solid #ccc", textAlign: "center" }}>
-                                    <button type="button" onClick={() => removeElement(idx)}>Remove</button>
-                                </td>
-                            </tr>
-                        ))}
-                        {elements.length === 0 && (
-                            <tr>
-                                <td colSpan={6} style={{ textAlign: "center", color: "#888" }}>No elements</td>
-                            </tr>
-                        )}
-                        </tbody>
-                    </table>
-                    <button type="submit" style={{ marginTop: 16 }}>Analyze</button>
-                </form>
-                {result && (
-                    <div style={{ marginTop: 24 }}>
-                        <h3>Analysis Result</h3>
-                        <div>Total Duration: {result.totalDuration} s</div>
-                        <div>Most Frequent Element: {result.mostFrequentElement}</div>
-                        <div>Element Count: {result.elementCount}</div>
-                    </div>
-                )}
+                <MotionElementTable
+                    elements={elements}
+                    removeElement={removeElement}
+                    handleSubmit={handleSubmit}
+                    result={result}
+                />
             </div>
         </div>
     );
