@@ -1,0 +1,36 @@
+:root {
+  --base-text-MD-default-base-font-family: "Roboto", Helvetica;
+  --base-text-MD-default-base-font-size: 16px;
+  --base-text-MD-default-base-font-style: normal;
+  --base-text-MD-default-base-font-weight: 400;
+  --base-text-MD-default-base-letter-spacing: 0px;
+  --base-text-MD-default-base-line-height: 150%;
+  --base-text-MD-default-body-2-button-button-uppercase-font-family: "Roboto",
+    Helvetica;
+  --base-text-MD-default-body-2-button-button-uppercase-font-size: 14px;
+  --base-text-MD-default-body-2-button-button-uppercase-font-style: normal;
+  --base-text-MD-default-body-2-button-button-uppercase-font-weight: 500;
+  --base-text-MD-default-body-2-button-button-uppercase-letter-spacing: 1.25px;
+  --base-text-MD-default-body-2-button-button-uppercase-line-height: 142%;
+  --base-text-SM-small-font-family: "Roboto", Helvetica;
+  --base-text-SM-small-font-size: 14px;
+  --base-text-SM-small-font-style: normal;
+  --base-text-SM-small-font-weight: 400;
+  --base-text-SM-small-letter-spacing: 0px;
+  --base-text-SM-small-line-height: 142%;
+  --error-500: rgba(182, 26, 57, 1);
+  --gray-50: rgba(212, 215, 221, 1);
+  --gray-900: rgba(37, 40, 48, 1);
+  --h7-italic-font-family: "Open Sans", Helvetica;
+  --h7-italic-font-size: 14px;
+  --h7-italic-font-style: italic;
+  --h7-italic-font-weight: 400;
+  --h7-italic-letter-spacing: 0px;
+  --h7-italic-line-height: 21px;
+  --label-font-family: "Roboto", Helvetica;
+  --label-font-size: 14px;
+  --label-font-style: normal;
+  --label-font-weight: 700;
+  --label-letter-spacing: 0px;
+  --label-line-height: normal;
+}

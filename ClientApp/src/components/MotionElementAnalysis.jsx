@@ -1,15 +1,17 @@
-import React, { useRef, useState, useEffect } from "react";
+import React, { useRef, useState, useEffect, useCallback } from "react";
 import axios from "axios";
 import VideoPlayer from "./VideoPlayer";
 import TimelineSelector from "./TimelineSelector";
 import SegmentManager from "./SegmentManager";
 import MotionElementTable from "./MotionElementTable";
+import DateTimeInput from "./DateTimeInput";
+
+const MIN_SEG_GAP = 0.05;
 
 const MotionElementAnalysis = () => {
     // VIDEO & STATE
     const videoRef = useRef(null);
     const [videoUrl, setVideoUrl] = useState("");
-    const [fileType, setFileType] = useState("");
     const [elements, setElements] = useState([]);
     const [currentElement, setCurrentElement] = useState({ name: "", start: null, end: null, duration: null });
     const [result, setResult] = useState(null);
@@ -36,186 +38,32 @@ const MotionElementAnalysis = () => {
         error: null,
         duration: null
     });
-    const readyMap = {
-        0: "HAVE_NOTHING",
-        1: "HAVE_METADATA",
-        2: "HAVE_CURRENT_DATA",
-        3: "HAVE_FUTURE_DATA",
-        4: "HAVE_ENOUGH_DATA"
-    };
-    const netMap = {
-        0: "NETWORK_EMPTY",
-        1: "NETWORK_IDLE",
-        2: "NETWORK_LOADING",
-        3: "NETWORK_NO_SOURCE"
-    };
 
-    const updateDebug = () => {
-        const v = videoRef.current;
-        if (!v) return;
-        setDebugInfo({
-            readyState: v.readyState,
-            networkState: v.networkState,
-            error: v.error ? `${v.error.code} ${v.error.message || ""}` : null,
-            duration: isFinite(v.duration) ? v.duration.toFixed(2) : null
-        });
-        setCurrentTime(v.currentTime);
+    // Timeline/Segment states
+    const [segmentStart, setSegmentStart] = useState(0);
+    const [segmentEnd, setSegmentEnd] = useState(0);
+    const [segmentZoom, setSegmentZoom] = useState(1); // 1x .. 8x
+    const incSegmentZoom = () => setSegmentZoom(z => Math.min(8, +(z + 0.25).toFixed(2)));
+    const decSegmentZoom = () => setSegmentZoom(z => Math.max(1, +(z - 0.25).toFixed(2)));
+    const resetSegmentZoom = () => setSegmentZoom(1);
 
-        // PREVIEW MODE: restrict playback strictly to previewRange (selection or single saved segment)
-        if (previewRange) {
-            if (v.currentTime >= previewRange.end - 0.01) {
-                v.pause();
-                v.currentTime = previewRange.start;
-                setPreviewRange(null); // end preview
-            }
-            return; // skip normal segment queue/loop logic during preview
+    const [segmentName, setSegmentName] = useState("");
+    const [segments, setSegments] = useState([]);
+    const [activeSegmentId, setActiveSegmentId] = useState(null);
+    const [loopSegmentId, setLoopSegmentId] = useState(null);
+    const [previewRange, setPreviewRange] = useState(null); // {start,end,type:'selection'|'segment'} or null
+    const queueRef = useRef(null);
+    const activeSegmentRef = useRef(null);
+    useEffect(() => { activeSegmentRef.current = activeSegmentId; }, [activeSegmentId]);
+
+    useEffect(() => {
+        if (debugInfo.duration && Number(debugInfo.duration) > 0 && segmentEnd === 0) {
+            const dur = Number(debugInfo.duration);
+            setSegmentEnd(dur);
         }
+    }, [debugInfo.duration, segmentEnd]);
 
-        // Normal saved segment playback (loop / queue) only when not previewing
-        if (activeSegmentRef.current) {
-            const seg = segments.find(s => s.id === activeSegmentRef.current);
-            if (seg && v.currentTime >= seg.end - 0.01) {
-                if (loopSegmentId === seg.id) {
-                    v.currentTime = seg.start;
-                    v.play();
-                } else if (queueRef.current && queueRef.current.length > 0) {
-                    const nextId = queueRef.current.shift();
-                    if (nextId) playSegmentInternal(nextId, false, true);
-                } else {
-                    setActiveSegmentId(null);
-                    v.pause();
-                }
-            }
-        }
-    };
-
-    // FILE CHANGE
-    const handleVideoChange = (e) => {
-        const file = e.target.files?.[0];
-        if (!file) return;
-        if (videoUrl) URL.revokeObjectURL(videoUrl);
-        const url = URL.createObjectURL(file);
-        setVideoUrl(url);
-        setFileType(file.type || (file.name.endsWith(".mp4") ? "video/mp4" : ""));
-        setElements([]);
-        setCurrentElement({ name: "", start: null, end: null, duration: null });
-        setResult(null);
-        setZoomLevel(1);
-        setPan({ x: 0, y: 0 });
-        setDebugInfo({ readyState: 0, networkState: 0, error: null, duration: null });
-        setSegmentStart(0);
-        setSegmentEnd(0);
-        setPreviewRange(null); // clear preview on new file
-    };
-
-    // CLEANUP URL
-    useEffect(() => {
-        return () => { if (videoUrl) URL.revokeObjectURL(videoUrl); };
-    }, [videoUrl]);
-
-    // SYNC SPEED
-    useEffect(() => {
-        if (videoRef.current) videoRef.current.playbackRate = videoSpeed;
-    }, [videoSpeed]);
-
-    // ATTACH VIDEO EVENTS
-    useEffect(() => {
-        const v = videoRef.current;
-        if (!v) return;
-        const handlers = ["loadedmetadata", "loadeddata", "canplay", "canplaythrough", "error", "ratechange", "durationchange", "emptied", "stalled", "suspend", "progress", "waiting", "playing", "pause", "seeked", "seeking", "timeupdate"];
-        const onPlay = () => setIsPlaying(true);
-        const onPause = () => setIsPlaying(false);
-        const onTime = () => setCurrentTime(v.currentTime);
-        v.addEventListener("play", onPlay);
-        v.addEventListener("pause", onPause);
-        v.addEventListener("timeupdate", onTime);
-        handlers.forEach(evt => v.addEventListener(evt, updateDebug));
-        return () => {
-            v.removeEventListener("play", onPlay);
-            v.removeEventListener("pause", onPause);
-            v.removeEventListener("timeupdate", onTime);
-            handlers.forEach(evt => v.removeEventListener(evt, updateDebug));
-        };
-    }, [videoUrl]);
-
-    // ZOOM HELPERS
-    const applyCenteredZoom = (newZoom) => {
-        const el = videoAreaRef.current;
-        if (!el) return;
-        const rect = el.getBoundingClientRect();
-        const centerX = rect.width / 2;
-        const centerY = rect.height / 2;
-        const oldZoom = zoomRef.current;
-        if (newZoom === oldZoom) return;
-        setPan(prev => {
-            const newX = centerX - (centerX - prev.x) * (newZoom / oldZoom);
-            const newY = centerY - (centerY - prev.y) * (newZoom / oldZoom);
-            return { x: newX, y: newY };
-        });
-        setZoomLevel(newZoom);
-    };
-    const zoomIn = () => applyCenteredZoom(Math.min(6, +(zoomLevel + 0.25).toFixed(2)));
-    const zoomOut = () => applyCenteredZoom(Math.max(0.5, +(zoomLevel - 0.25).toFixed(2)));
-    const resetZoom = () => { setZoomLevel(1); setPan({ x: 0, y: 0 }); };
-
-    // WHEEL ZOOM
-    useEffect(() => {
-        const el = videoAreaRef.current;
-        if (!el) return;
-        const handleWheel = (e) => {
-            e.preventDefault();
-            const delta = e.deltaY < 0 ? 0.2 : -0.2;
-            const oldZoom = zoomRef.current;
-            let newZoom = +(oldZoom + delta).toFixed(2);
-            newZoom = Math.min(6, Math.max(0.5, newZoom));
-            if (newZoom === oldZoom) return;
-            const rect = el.getBoundingClientRect();
-            const cursorX = e.clientX - rect.left;
-            const cursorY = e.clientY - rect.top;
-            setPan(prev => {
-                const newX = cursorX - (cursorX - prev.x) * (newZoom / oldZoom);
-                const newY = cursorY - (cursorY - prev.y) * (newZoom / oldZoom);
-                return { x: newX, y: newY };
-            });
-            setZoomLevel(newZoom);
-        };
-        el.addEventListener("wheel", handleWheel, { passive: false });
-        return () => el.removeEventListener("wheel", handleWheel);
-    }, []);
-
-    // DRAG PAN
-    useEffect(() => {
-        const el = videoAreaRef.current;
-        if (!el) return;
-        const onDown = (e) => {
-            if (zoomRef.current <= 1) return;
-            isDraggingRef.current = true;
-            dragStartRef.current = { x: e.clientX, y: e.clientY, panX: panRef.current.x, panY: panRef.current.y };
-            el.style.cursor = "grabbing";
-        };
-        const onMove = (e) => {
-            if (!isDraggingRef.current) return;
-            const ds = dragStartRef.current;
-            setPan({ x: ds.panX + (e.clientX - ds.x), y: ds.panY + (e.clientY - ds.y) });
-        };
-        const endDrag = () => {
-            if (!isDraggingRef.current) return;
-            isDraggingRef.current = false;
-            el.style.cursor = zoomRef.current > 1 ? "grab" : "default";
-        };
-        el.addEventListener("mousedown", onDown);
-        window.addEventListener("mousemove", onMove);
-        window.addEventListener("mouseup", endDrag);
-        el.addEventListener("mouseleave", endDrag);
-        return () => {
-            el.removeEventListener("mousedown", onDown);
-            window.removeEventListener("mousemove", onMove);
-            window.removeEventListener("mouseup", endDrag);
-            el.removeEventListener("mouseleave", endDrag);
-        };
-    }, []);
-
-    // ELEMENT ACTIONS
+    // --- Video controls ---
     const getCurrentTime = () => videoRef.current ? videoRef.current.currentTime : 0;
     const playVideo = () => videoRef.current && videoRef.current.play();
     const pauseVideo = () => videoRef.current && videoRef.current.pause();
@@ -260,126 +108,7 @@ const MotionElementAnalysis = () => {
         else videoRef.current.pause();
     };
 
-    const handleSeek = (e) => {
-        const val = Number(e.target.value);
-        if (videoRef.current) {
-            videoRef.current.currentTime = val;
-            setCurrentTime(val);
-        }
-    };
-
-    const [segmentStart, setSegmentStart] = useState(0);
-    const [segmentEnd, setSegmentEnd] = useState(0);
-    // NEW timeline zoom
-    const [segmentZoom, setSegmentZoom] = useState(1); // 1x .. 8x
-    const baseTimelineWidth = 640;
-
-    // NEW: timeline tick generator
-    const getSegmentTicks = () => {
-        const dur = debugInfo.duration ? Number(debugInfo.duration) : 0;
-        if (!dur) return [];
-        // choose step based on zoom
-        const z = segmentZoom;
-        let step = 5;
-        if (dur <= 30) step = 1;
-        if (z >= 3) step = Math.max(0.5, step / 2);
-        if (z >= 5) step = Math.max(0.25, step / 2);
-        const ticks = [];
-        for (let t = 0; t <= dur + 0.0001; t += step) {
-            ticks.push(+t.toFixed(2));
-        }
-        return ticks;
-    };
-
-    // DRAG HANDLES for segment selection
-    const draggingRef = useRef(null); // 'start' | 'end'
-    const timelineRef = useRef(null);
-
-    const pctToTime = (pct) => {
-        const dur = debugInfo.duration ? Number(debugInfo.duration) : 0;
-        return Math.min(dur, Math.max(0, (pct / 100) * dur));
-    };
-    const timeToPct = (time) => {
-        const dur = debugInfo.duration ? Number(debugInfo.duration) : 0;
-        if (!dur) return 0;
-        return (time / dur) * 100;
-    };
-
-    const onTimelineMouseDown = (e, handle) => {
-        if (!debugInfo.duration) return;
-        draggingRef.current = handle; // 'start' or 'end'
-        document.addEventListener('mousemove', onTimelineMouseMove);
-        document.addEventListener('mouseup', onTimelineMouseUp);
-        e.preventDefault();
-    };
-    const onTimelineMouseMove = (e) => {
-        if (!draggingRef.current || !timelineRef.current) return;
-        const rect = timelineRef.current.getBoundingClientRect();
-        const x = e.clientX - rect.left;
-        const pct = (x / rect.width) * 100;
-        const t = pctToTime(pct);
-        if (draggingRef.current === 'start') {
-            const maxStart = segmentEnd - MIN_SEG_GAP;
-            const newStart = Math.min(maxStart, Math.max(0, t));
-            setSegmentStart(newStart);
-            if (videoRef.current) {
-                videoRef.current.currentTime = newStart;         // sync video to start handle
-                setCurrentTime(newStart);
-            }
-        } else {
-            const dur = debugInfo.duration ? Number(debugInfo.duration) : 0;
-            const minEnd = segmentStart + MIN_SEG_GAP;
-            const newEnd = Math.min(dur, Math.max(minEnd, t));
-            setSegmentEnd(newEnd);
-            if (videoRef.current) {
-                videoRef.current.currentTime = newEnd;           // sync video to end handle
-                setCurrentTime(newEnd);
-            }
-        }
-    };
-    const onTimelineMouseUp = () => {
-        draggingRef.current = null;
-        document.removeEventListener('mousemove', onTimelineMouseMove);
-        document.removeEventListener('mouseup', onTimelineMouseUp);
-    };
-
-    // Segment zoom controls
-    const incSegmentZoom = () => setSegmentZoom(z => Math.min(8, +(z * 1.5).toFixed(2)));
-    const decSegmentZoom = () => setSegmentZoom(z => Math.max(1, +(z / 1.5).toFixed(2)));
-    const resetSegmentZoom = () => setSegmentZoom(1);
-
-    const [segmentName, setSegmentName] = useState("");
-    const [segments, setSegments] = useState([]);
-    const [activeSegmentId, setActiveSegmentId] = useState(null);
-    const [loopSegmentId, setLoopSegmentId] = useState(null);
-    // NEW: previewing current unsaved selection
-    const [previewRange, setPreviewRange] = useState(null); // {start,end,type:'selection'|'segment'} or null
-    const queueRef = useRef(null);
-    const activeSegmentRef = useRef(null);
-    useEffect(() => { activeSegmentRef.current = activeSegmentId; }, [activeSegmentId]);
-    const MIN_SEG_GAP = 0.05;
-
-    useEffect(() => {
-        if (debugInfo.duration && Number(debugInfo.duration) > 0 && segmentEnd === 0) {
-            const dur = Number(debugInfo.duration);
-            setSegmentEnd(dur);
-        }
-    }, [debugInfo.duration, segmentEnd]);
-
-    const handleSegmentStartChange = (e) => {
-        let val = parseFloat(e.target.value);
-        if (val >= segmentEnd - MIN_SEG_GAP) val = segmentEnd - MIN_SEG_GAP;
-        if (val < 0) val = 0;
-        setSegmentStart(val);
-    };
-    const handleSegmentEndChange = (e) => {
-        let val = parseFloat(e.target.value);
-        if (val <= segmentStart + MIN_SEG_GAP) val = segmentStart + MIN_SEG_GAP;
-        const dur = debugInfo.duration ? Number(debugInfo.duration) : val;
-        if (val > dur) val = dur;
-        setSegmentEnd(val);
-    };
-
+    // --- Segment logic ---
     const useSelectionForCurrent = () => {
         if (segmentEnd - segmentStart < MIN_SEG_GAP) return;
         setCurrentElement(prev => ({
@@ -412,8 +141,7 @@ const MotionElementAnalysis = () => {
         if (loopSegmentId === id) setLoopSegmentId(null);
     };
 
-    const playSegmentInternal = (id, loop = false, fromQueue = false) => {
-        // cancel any preview
+    const playSegmentInternal = useCallback((id, loop = false, fromQueue = false) => {
         if (previewRange) setPreviewRange(null);
         const seg = segments.find(s => s.id === id);
         if (!seg || !videoRef.current) return;
@@ -422,7 +150,7 @@ const MotionElementAnalysis = () => {
         if (loop) setLoopSegmentId(id); else if (loopSegmentId === id) setLoopSegmentId(null);
         videoRef.current.currentTime = seg.start;
         videoRef.current.play();
-    };
+    }, [previewRange, segments, loopSegmentId]);
 
     const playSegment = (id) => playSegmentInternal(id, false);
     const loopSegment = (id) => {
@@ -440,14 +168,12 @@ const MotionElementAnalysis = () => {
         setLoopSegmentId(null);
         queueRef.current = null;
         videoRef.current && videoRef.current.pause();
-        setPreviewRange(null); // also stop any preview
+        setPreviewRange(null);
     };
 
     const playAllSegments = () => {
         if (segments.length === 0) return;
-        // sort by start time
         const ordered = [...segments].sort((a,b)=>a.start - b.start);
-        // first plays immediately; rest queued
         const [first, ...rest] = ordered;
         queueRef.current = rest.map(s => s.id);
         playSegmentInternal(first.id, false, true);
@@ -468,7 +194,6 @@ const MotionElementAnalysis = () => {
         ]);
     };
 
-    // NEW: click row to activate segment
     const handleSegmentRowClick = (seg) => {
         setActiveSegmentId(prev => prev === seg.id ? null : seg.id);
         if (videoRef.current) {
@@ -476,7 +201,6 @@ const MotionElementAnalysis = () => {
         }
     };
 
-    // NEW: activate segment directly from timeline block
     const activateSegmentOnTimeline = (seg) => {
         setActiveSegmentId(seg.id);
         setSegmentStart(seg.start);
@@ -490,7 +214,6 @@ const MotionElementAnalysis = () => {
             return;
         }
         if (!videoRef.current) return;
-        // cancel segment playback / loops / queue
         setActiveSegmentId(null);
         setLoopSegmentId(null);
         queueRef.current = null;
@@ -503,11 +226,117 @@ const MotionElementAnalysis = () => {
         if (!videoRef.current) return;
         setLoopSegmentId(null);
         queueRef.current = null;
-        setActiveSegmentId(seg.id); // show it active
+        setActiveSegmentId(seg.id);
         setPreviewRange({ start: seg.start, end: seg.end, type: 'segment', id: seg.id });
         videoRef.current.currentTime = seg.start;
         videoRef.current.play();
     };
+
+    // --- Video event handlers ---
+    const updateDebug = useCallback(() => {
+        const v = videoRef.current;
+        if (!v) return;
+        setDebugInfo({
+            readyState: v.readyState,
+            networkState: v.networkState,
+            error: v.error ? `${v.error.code} ${v.error.message || ""}` : null,
+            duration: isFinite(v.duration) ? v.duration.toFixed(2) : null
+        });
+        setCurrentTime(v.currentTime);
+
+        if (previewRange) {
+            if (v.currentTime >= previewRange.end - 0.01) {
+                v.pause();
+                v.currentTime = previewRange.start;
+                setPreviewRange(null);
+            }
+            return;
+        }
+
+        if (activeSegmentRef.current) {
+            const seg = segments.find(s => s.id === activeSegmentRef.current);
+            if (seg && v.currentTime >= seg.end - 0.01) {
+                if (loopSegmentId === seg.id) {
+                    v.currentTime = seg.start;
+                    v.play();
+                } else if (queueRef.current && queueRef.current.length > 0) {
+                    const nextId = queueRef.current.shift();
+                    if (nextId) playSegmentInternal(nextId, false, true);
+                } else {
+                    setActiveSegmentId(null);
+                    v.pause();
+                }
+            }
+        }
+    }, [segments, loopSegmentId, previewRange, playSegmentInternal]);
+
+    // FILE CHANGE
+    const handleVideoChange = (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        if (videoUrl) URL.revokeObjectURL(videoUrl);
+        const url = URL.createObjectURL(file);
+        setVideoUrl(url);
+        setElements([]);
+        setCurrentElement({ name: "", start: null, end: null, duration: null });
+        setResult(null);
+        setZoomLevel(1);
+        setPan({ x: 0, y: 0 });
+        setDebugInfo({ readyState: 0, networkState: 0, error: null, duration: null });
+        setSegmentStart(0);
+        setSegmentEnd(0);
+        setPreviewRange(null);
+    };
+
+    useEffect(() => {
+        return () => { if (videoUrl) URL.revokeObjectURL(videoUrl); };
+    }, [videoUrl]);
+
+    useEffect(() => {
+        if (videoRef.current) videoRef.current.playbackRate = videoSpeed;
+    }, [videoSpeed]);
+
+    useEffect(() => {
+        const v = videoRef.current;
+        if (!v) return;
+        const handlers = ["loadedmetadata", "loadeddata", "canplay", "canplaythrough", "error", "ratechange", "durationchange", "emptied", "stalled", "suspend", "progress", "waiting", "playing", "pause", "seeked", "seeking", "timeupdate"];
+        const onPlay = () => setIsPlaying(true);
+        const onPause = () => setIsPlaying(false);
+        const onTime = () => setCurrentTime(v.currentTime);
+        v.addEventListener("play", onPlay);
+        v.addEventListener("pause", onPause);
+        v.addEventListener("timeupdate", onTime);
+        handlers.forEach(evt => v.addEventListener(evt, updateDebug));
+        return () => {
+            v.removeEventListener("play", onPlay);
+            v.removeEventListener("pause", onPause);
+            v.removeEventListener("timeupdate", onTime);
+            handlers.forEach(evt => v.removeEventListener(evt, updateDebug));
+        };
+    }, [videoUrl, updateDebug]);
+
+    // ZOOM HELPERS
+    const applyCenteredZoom = (newZoom) => {
+        const el = videoAreaRef.current;
+        if (!el) return;
+        const rect = el.getBoundingClientRect();
+        const centerX = rect.width / 2;
+        const centerY = rect.height / 2;
+        const oldZoom = zoomRef.current;
+        if (newZoom === oldZoom) return;
+        setPan(prev => {
+            const newX = centerX - (centerX - prev.x) * (newZoom / oldZoom);
+            const newY = centerY - (centerY - prev.y) * (newZoom / oldZoom);
+            return { x: newX, y: newY };
+        });
+        setZoomLevel(newZoom);
+    };
+    const zoomIn = () => applyCenteredZoom(Math.min(6, +(zoomLevel + 0.25).toFixed(2)));
+    const zoomOut = () => applyCenteredZoom(Math.max(0.5, +(zoomLevel - 0.25).toFixed(2)));
+    const resetZoom = () => { setZoomLevel(1); setPan({ x: 0, y: 0 }); };
+
+    // Add state to hold selected date from DateTimeInput
+    const [selectedDate, setSelectedDate] = useState(null);
 
     return (
         <div style={{ display: "flex", gap: 32, maxWidth: 1200, margin: "0 auto" }}>
@@ -537,8 +366,6 @@ const MotionElementAnalysis = () => {
                     debugInfo={debugInfo}
                     setCurrentTime={setCurrentTime}
                 />
-
-                {/* Seek bar retained inside VideoPlayer earlier – if you prefer external keep the old range here */}
 
                 <TimelineSelector
                     debugInfo={debugInfo}
@@ -593,6 +420,8 @@ const MotionElementAnalysis = () => {
                     End: {currentElement.end !== null ? currentElement.end.toFixed(2) : "--"}s,{" "}
                     Duration: {currentElement.duration !== null ? currentElement.duration : "--"}s
                 </div>
+
+                
             </div>
 
             <div style={{ flex: 1 }}>
@@ -603,6 +432,27 @@ const MotionElementAnalysis = () => {
                     handleSubmit={handleSubmit}
                     result={result}
                 />
+
+                {/* Add DateTimeInput here */}
+                <div className={"mt-4"}>
+                    <DateTimeInput
+                        onChange={date => {
+                            setSelectedDate(date);
+                            if (date) {
+                                console.log("Selected date:", date);
+                            }
+                        }}
+                        min="2020-01-01"
+                        max="2030-12-31"
+                        format="dd/mm/yyyy"
+                        label="Chọn ngày"
+                    />
+                    {selectedDate && (
+                        <div style={{ marginTop: 8, color: "#1976d2" }}>
+                            Đã chọn: {selectedDate.toLocaleDateString("vi-VN")}
+                        </div>
+                    )}
+                </div>
             </div>
         </div>
     );
